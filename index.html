@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bookly | Reader support</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f4ec;color:#203d35;font:16px/1.5 system-ui}header{border-bottom:1px solid #c8c8b8;padding:14px 6%;display:flex;align-items:center;justify-content:space-between}strong,h1,h2{font-family:Georgia,serif}header strong{font-size:32px;letter-spacing:-2px}main{max-width:1050px;margin:5vh auto;padding:0 24px;display:grid;grid-template-columns:1fr 2fr;gap:40px}h1{font-size:clamp(40px,5vw,70px);line-height:1.02;margin:20px 0}aside p{color:#52645b}aside section{border-top:1px solid #c5c8b8;margin-top:36px;padding-top:8px}small{display:block;color:#54655c}.chat{background:#fffdf7;border:1px solid #c5c8b8;border-radius:18px;overflow:hidden;display:flex;flex-direction:column;min-height:480px;height:70vh}.bar{background:#234c3f;color:white;padding:14px 22px;font-weight:600}.log{overflow:auto;flex:1;padding:18px}.bubble{background:#edf1e7;padding:12px 16px;border-radius:12px;max-width:88%;width:fit-content;margin:8px 0;overflow-wrap:anywhere}.mine{background:#244d40;color:white;margin-left:auto}.controls{padding:12px 16px;border-top:1px solid #dadbce}button,input{font:inherit}button{cursor:pointer;border-radius:8px;border:1px solid #bcc9bb;background:#fffdf7;color:#234c3f;padding:7px 10px}button:disabled{opacity:.55}.topics{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}.topics button{font-size:13px}form{display:flex;gap:6px}input{min-width:0;flex:1;padding:10px;border:1px solid #abb8ab;border-radius:8px}form button:last-child{background:#234c3f;color:white}
+@media(max-width:700px){main{display:block;margin:16px auto;padding:0 12px}aside section{margin:0 0 12px;padding:4px 0}aside h2,aside p{display:none}h1{font-size:34px;margin:10px 0}.chat{height:68dvh;min-height:340px}}
+.review{border:1px solid #abb8ab;padding:16px;border-radius:12px;margin:8px 0}.review h2{margin:0}.review dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px}.review dd{margin:0}.review button{margin-right:8px}.review button:first-of-type{background:#234c3f;color:white}
+</style>
+<header><strong>Bookly.</strong><span>Customer care</span></header>
+<main><aside><h1>Reader support</h1><p>Track a book, request a return, or ask about shopping with Bookly.</p>
+<section><h2>Demo orders</h2><small>BK-1001 · The Orchard Map · In transit</small><small>BK-1002 · Letters from June · Delivered</small></section></aside>
+<section class="chat" aria-label="Support conversation"><div class="bar">Bookly assistant</div>
+<div class="log" id="log" role="log" aria-live="polite"><div class="bubble">Hello, reader. How can I help you today?</div></div>
+<div class="controls"><div class="topics"><button>Track my order</button><button>Return my book</button><button>Shipping policy</button></div>
+<form><input id="message" aria-label="Your message" placeholder="Write a message…" maxlength="1500" required><button>Send</button></form></div></section></main>
+<script>
+const log=document.querySelector('#log'), input=document.querySelector('#message'), form=document.querySelector('form');
+let sessionId=null,busy=false;
+// Render chat messages as text so model and customer input cannot become HTML.
+function append(text,style){
+  const item=document.createElement('div'); item.className=style; item.textContent=text;
+  log.append(item); log.scrollTop=log.scrollHeight;
+}
+// Pause the chat composer while the customer reviews the order returned by the server.
+function showReview(review){
+  const card=document.createElement('section');
+  card.className='review';
+  card.innerHTML='<h2>Review your return</h2><dl></dl><button type="button">Start return</button><button type="button">Cancel</button>';
+  // Interpret the order date at local midnight so timezone conversion does not shift the displayed day.
+  const date=new Date(review.ordered_on+'T00:00:00').toLocaleDateString(undefined,{dateStyle:'long'});
+  for(const [label,value] of [['Book',review.title],['Order number',review.order_id],['Order date',date]]){
+    const term=document.createElement('dt'), detail=document.createElement('dd');
+    term.textContent=label; detail.textContent=value; card.querySelector('dl').append(term,detail);
+  }
+  log.append(card);
+  document.querySelector('.controls').hidden=true;
+  const buttons=card.querySelectorAll('button');
+  // Send the decision with the review token. The server resolves which order that token belongs to.
+  buttons.forEach((button,i)=>button.onclick=async()=>{
+    buttons.forEach(b=>b.disabled=true);
+    try{
+      const response=await fetch('/api/return-decision',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({session_id:sessionId,token:review.token,confirm:i===0})});
+      const data=await response.json();
+      if(!response.ok && response.status!==409 && response.status!==410) throw Error();
+      card.remove(); append(data.reply || data.detail,'bubble');
+      document.querySelector('.controls').hidden=false; input.focus();
+    }catch{
+      append('Could not verify the result. Please try again.','bubble');
+      buttons.forEach(b=>b.disabled=false);
+    }
+  });
+  buttons[0].focus(); log.scrollTop=log.scrollHeight;
+}
+// Include the session ID from the previous response so follow-up questions retain their context.
+async function send(message){
+  if(busy || !message.trim()) return;
+  busy=true; document.querySelectorAll('button').forEach(b=>b.disabled=true);
+  append(message,'bubble mine'); input.value='';
+  try{
+    const response=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message,session_id:sessionId})});
+    if(!response.ok){
+      const error=await response.json();
+      throw Error(error.detail || 'Couldn’t reach Bookly. Please try again.');
+    }
+    const data=await response.json(); sessionId=data.session_id; append(data.reply,'bubble');
+    if(data.review) showReview(data.review);
+  }catch(error){
+    append(error instanceof Error && error.message!=='Failed to fetch' ? error.message : 'Couldn’t reach Bookly. Please try again.','bubble');
+    if(!input.value) input.value=message;
+  }
+  finally{busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false);input.focus();}
+}
+// Typed messages and topic shortcuts use the same chat request path.
+form.onsubmit=e=>{e.preventDefault();send(input.value)};
+document.querySelectorAll('.topics button').forEach(b=>b.onclick=()=>send(b.textContent));
+
+</script></html>
